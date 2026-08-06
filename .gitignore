@@ -1,0 +1,15 @@
+# 敏感 / 本地文件
+cookies.txt
+*.log
+*.bak
+*.bak.*
+node_modules/
+
+# 本地缓存（运行时生成）
+ytproxy-cache/
+cache-test/
+cache-index.json
+
+# 系统
+.DS_Store
+Thumbs.db
