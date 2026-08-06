@@ -8,6 +8,7 @@ Paste a link → get a shareable URL → send it to anyone. It just plays.<br>
 
 [![Node](https://img.shields.io/badge/Node.js-18%2B-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org)
 ![deps](https://img.shields.io/badge/npm%20deps-0-brightgreen)
+![formats](https://img.shields.io/badge/cache-HLS%20%7C%20DASH%20%7C%20mp4-c96442)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-blue)](LICENSE)
 [![Self-hosted](https://img.shields.io/badge/self--hosted-single%20service-c96442)](#quick-start)
 
@@ -52,6 +53,8 @@ They receive `https://your.domain/watch?id=xxx` — an ordinary web page. Phone,
 
 Most relay setups wait for a viewer to arrive, then start pulling the stream — which is why the viewer sits there watching a spinner. This one starts downloading in the background **the moment you generate the link**. By the time your friend opens it, a popular video is usually fully cached and served straight off your disk, start to finish, no stalling. Cached and live segments are stitched together automatically, so playback never has to wait for the full download.
 
+Caching covers **HLS segments, merged DASH tracks, and progressive mp4**, picked automatically by quality with nothing to configure.
+
 **3. It actually works on a cloud server**
 
 This is where most alternatives die. Datacenter IPs get flagged by YouTube's bot checks — *"Sign in to confirm you're not a bot"* — and that's exactly what breaks Invidious and Piped instances at scale.
@@ -72,11 +75,24 @@ Public instances vanish without warning, and their URLs get blocked. This one ru
 - Built-in hls.js player with 240p / 360p / 480p / 720p / 1080p quality pills
 - Light and dark themes, responsive on mobile
 
-**Cache engine**
+**Cache engine: three formats, best one picked automatically**
+
+The service walks down this list by quality and picks the best available. Nothing to configure:
+
+| Priority | Format | How | When |
+|---|---|---|---|
+| 1 | **HLS segments** | Segment-level cache with local/live mixing | Video has HLS variants (most cases) |
+| 2 | **DASH split tracks** | Video + audio tracks fetched **in parallel**, merged losslessly with ffmpeg `-c copy` | No HLS, but DASH offers higher quality |
+| 3 | **Progressive mp4** | Whole-file streaming cache | Neither of the above exists |
+
 - **Segment-level HLS caching with live mixing**: cached segments come off local disk, uncached ones stream from YouTube in real time, with `#EXT-X-DISCONTINUITY` inserted at the boundary. Rewatches start instantly and don't re-spend YouTube bandwidth
-- **Progressive mp4 fallback**: some older videos (Gangnam Style and Despacito, verified) offer no HLS at all, only a progressive mp4. Those fall back to whole-file caching with Range resume support, transparent to the player
+- **DASH split-track merging**: YouTube serves high-quality streams as separate video and audio tracks. Both are downloaded **concurrently** (the audio track adds no wall-clock time, so total duration equals the video track alone), then remuxed in seconds via ffmpeg `-c copy` into a single `+faststart` mp4. **This gets HLS-less videos up to 720p with audio** instead of settling for 360p
+- **Progressive mp4 fallback**: some older videos (Gangnam Style and Despacito, verified) offer only a progressive mp4. Those fall back to whole-file caching with Range resume support, transparent to the player
+- **Smart selection**: DASH merging kicks in only when it actually beats the progressive mp4 on quality — otherwise grabbing the pre-muxed file is simpler
+- **High quality unlocks on completion**: once the DASH merge finishes, the player page **adds** the high-quality button without interrupting what you're watching
+- **Resume and retry**: interrupted downloads resume from the byte offset instead of starting over, with up to 6 retries and automatic direct-link redirect following
 - **LRU eviction**: configurable quota, oldest entries dropped when full
-- **Crash-safe**: unfinished downloads resume automatically after a restart
+- **Crash-safe**: unfinished downloads resume automatically after a restart; already-merged files are recognized as ready
 
 **Operations**
 - One Node.js service, **zero npm dependencies**, no database
@@ -92,6 +108,7 @@ Public instances vanish without warning, and their URLs get blocked. This one ru
 
 - Node.js 18+ (built-in modules only)
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp) on your PATH (or point `YTDLP` at it)
+- [ffmpeg](https://ffmpeg.org/) on your PATH — **required for DASH track merging** (only does a lossless `-c copy` remux, no transcoding). Optional: without it, HLS-less videos fall back to the lower-quality progressive mp4
 
 **Run it**
 
@@ -165,16 +182,19 @@ The service listens on `127.0.0.1` only. **Don't open the port to the internet d
 Visitor's browser
    │  https://your.domain/watch?id=xxx
    ▼
-Your server (Node.js + yt-dlp)
-   ├── /api/info        video metadata JSON (title / duration / qualities…)
+Your server (Node.js + yt-dlp + ffmpeg)
+   ├── /api/info        video metadata JSON (title / duration / qualities / DASH pair…)
    ├── /api/cache       cache progress
    ├── /api/cache/start trigger cache warming
    ├── /stream          HLS manifest (cached segments → local, rest → live)
    ├── /hls/            live segment relay
    ├── /cache-seg/      cached segments served locally
-   ├── /direct          progressive mp4 proxy (fallback for HLS-less videos)
+   ├── /direct          mp4 proxy / local cache passthrough (incl. merged DASH, Range-capable)
    ├── /thumb           thumbnail proxy (YouTube's image CDN is blocked in some regions)
-   └── disk cache       LRU eviction, download jobs resume on restart
+   └── disk cache       three-tier format selection, LRU eviction, jobs resume on restart
+         ├── HLS segs   segment files + mixed manifest
+         ├── DASH merge video ‖ audio fetched in parallel → ffmpeg -c copy → single mp4
+         └── prog mp4   whole file (Range resume)
    │
    ▼
 YouTube (TV client API, JS signatures decrypted locally)
@@ -194,7 +214,11 @@ Real bugs from building this, all fixed. Worth skimming if you plan to modify th
 - **Regexes inside JS template literals need doubled backslashes** (`\\d`, not `\d`), or the browser receives `d+` and every match silently fails. Verify by `curl`-ing the live page and grepping for the regex to see what the browser actually gets
 - **Self-host your frontend assets**: the original loaded hls.js from jsdelivr, and on networks where that's blocked `window.Hls` is undefined and the player page is dead. hls.js now ships in the repo and is served by the app
 - **headless Chromium has no H.264/AAC decoders**: a spinning player in a headless browser is a **false alarm** — real devices play fine. One-line check: if `MediaSource.isTypeSupported('video/mp4;codecs="avc1.42001E,mp4a.40.2"')` is false, your environment lacks the codecs; don't go hunting through your files or code. Aliases of the same symptom: `bufferAddCodecError` (hls.js), `DEMUXER_ERROR_NO_SUPPORTED_STREAMS` (native video)
-- **Some videos have no HLS at all**: those fall back to whole-file mp4 caching. Only when neither is available does the UI report that caching isn't supported
+- **Some videos have no HLS at all**: those try DASH split-track merging first (which reaches 720p with audio), then fall back to whole-file mp4 caching. Only when all three are unavailable does the UI report that caching isn't supported
+- **ffmpeg output must end in `.mp4`**: otherwise ffmpeg can't infer the container format from the extension and the merge fails outright. The temp file needs the extension too
+- **Don't download DASH tracks serially**: queueing audio behind video wastes wall-clock time. Fetched in parallel, total duration equals the video track alone; progress is tracked off video bytes (the audio track only refreshes the liveness timestamp, it doesn't feed the percentage)
+- **Retries must not wipe partial downloads**: an early version deleted the directory on forced retry, throwing away 100MB. Now it resumes from the byte offset via Range
+- **`itag 18` is not an audio-only track**: it's a 360p muxed file (80MB+), four times the size of the standalone audio track 140 (21MB). To save time, pick the split audio track, not the pre-muxed file
 
 </details>
 
