@@ -233,6 +233,17 @@ function streamAppend(url, file, done, onProgress, onTotal) {
       'Accept-Encoding': 'identity',
     };
     if (done > 0) headers['Range'] = 'bytes=' + done + '-';
+    let resRef = null, wsRef = null, idleTimer = null;
+    // 空闲超时：连接挂起（不发数据也不结束）时自动断开，防任务永久卡在 downloading（2026-08-31 修复）
+    const armIdle = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        try { resRef && resRef.destroy(); } catch (e) {}
+        try { wsRef && wsRef.destroy(); } catch (e) {}
+        reject(new Error('下载空闲超时(30s 无数据)'));
+      }, 30000);
+    };
+    const clearIdle = () => clearTimeout(idleTimer);
     const req = (u.protocol === 'https:' ? https : http).get({
       hostname: u.hostname,
       port: u.port || (u.protocol === 'https:' ? 443 : 80),
@@ -240,6 +251,7 @@ function streamAppend(url, file, done, onProgress, onTotal) {
       method: 'GET',
       headers,
     }, (res) => {
+      resRef = res;
       if ([301, 302, 307, 308].includes(res.statusCode)) {
         res.resume();
         return resolve({ redirect: res.headers.location });
@@ -256,10 +268,12 @@ function streamAppend(url, file, done, onProgress, onTotal) {
       else if (res.headers['content-length']) total = parseInt(res.headers['content-length']) + done;
       if (onTotal && total) onTotal(total); // 提前上报总大小，下载中进度条百分比实时动
       const ws = fs.createWriteStream(file, { flags: done > 0 ? 'a' : 'w' });
+      wsRef = ws;
       let written = 0, lastThrottle = 0, lastProg = 0;
       res.pipe(ws); // 数据写盘（此前漏掉这行导致 mp4 缓存永远 0 字节）
       res.on('data', (c) => {
         written += c.length;
+        armIdle(); // 有数据就重置空闲计时
         // 实时进度：每 500ms 上报一次（下载中进度条不冻结）
         if (onProgress) {
           const now = Date.now();
@@ -272,10 +286,12 @@ function streamAppend(url, file, done, onProgress, onTotal) {
           setTimeout(() => res.resume(), 200);
         }
       });
-      ws.on('finish', () => ws.close(() => resolve({ total, written })));
-      ws.on('error', (e) => { ws.destroy(); reject(e); });
-      res.on('error', (e) => { ws.destroy(); reject(e); });
+      ws.on('finish', () => { clearIdle(); ws.close(() => resolve({ total, written })); });
+      ws.on('error', (e) => { clearIdle(); ws.destroy(); reject(e); });
+      res.on('error', (e) => { clearIdle(); ws.destroy(); reject(e); });
+      armIdle(); // 连接建立后开始计时
     });
+    req.setTimeout(15000, () => req.destroy(new Error('连接超时(15s)')));
     req.on('error', reject);
   });
 }
@@ -285,15 +301,21 @@ async function downloadTrack(url, file, done, onProgress, dir, onTotal) {
   let total = null, curUrl = url;
   for (let attempt = 0; attempt < 6; attempt++) {
     if (dir && !fs.existsSync(dir)) throw new Error('EVICTED');
-    const r = await streamAppend(curUrl, file, done, onProgress, onTotal);
-    if (r.redirect) { curUrl = r.redirect; continue; }
-    if (r.complete) break;
-    if (r.total) total = r.total;
-    done += r.written;
-    if (onProgress) onProgress(done);
-    if (total && done >= total) break;
-    if (r.written === 0 && done > 0) break; // 流结束但未到 total（连接中断）
-    await sleep(600);
+    try {
+      const r = await streamAppend(curUrl, file, done, onProgress, onTotal);
+      if (r.redirect) { curUrl = r.redirect; continue; }
+      if (r.complete) break;
+      if (r.total) total = r.total;
+      done += r.written;
+      if (onProgress) onProgress(done);
+      if (total && done >= total) break;
+      if (r.written === 0 && done > 0) break; // 流结束但未到 total（连接中断）
+      await sleep(600);
+    } catch (e) {
+      // 超时/网络抖动：短暂等待后重试（最多 6 次），全部失败才抛错置 failed（2026-08-31 修复）
+      if (attempt < 5 && String(e.message).includes('超时')) { await sleep(1500); continue; }
+      throw e;
+    }
   }
   if (total && done < total) throw new Error('下载中断 ' + done + '/' + total);
   return total || done;
