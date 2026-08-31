@@ -44,12 +44,30 @@ function runYt(args, timeoutMs = 60000) {
   });
 }
 
+// 默认 tv client 偶发被 YT 限制（"The page needs to be reloaded"）时，
+// 自动用 web_embedded client 重试一次（防单个视频偶发解析失败）
+async function runYtWithFallback(args, fallbackArgs) {
+  try {
+    return await runYt(args);
+  } catch (err) {
+    const msg = String((err && (err.message || '')) + (err && err.stderr ? '\n' + err.stderr : ''));
+    if (fallbackArgs && msg.includes('The page needs to be reloaded')) {
+      return await runYt(fallbackArgs);
+    }
+    throw err;
+  }
+}
+
 async function getInfo(id) {
   if (infoCache.has(id)) return infoCache.get(id);
   if (pending.has('info:' + id)) return pending.get('info:' + id);
   const p = (async () => {
-    const out = await runYt(['-J', '--no-download', ...cookieArgs(),
-      '--no-warnings', `https://www.youtube.com/watch?v=${id}`]);
+    const out = await runYtWithFallback(
+      ['-J', '--no-download', ...cookieArgs(),
+        '--no-warnings', `https://www.youtube.com/watch?v=${id}`],
+      ['-J', '--no-download', ...cookieArgs(), '--no-warnings',
+        '--extractor-args', 'youtube:player_client=web_embedded',
+        `https://www.youtube.com/watch?v=${id}`]);
     const data = JSON.parse(out);
     const formats = (data.formats || []).map(f => ({
       itag: f.format_id,
@@ -100,7 +118,13 @@ async function getUrl(id, format, client) {
     const args = ['-g', '-f', format, ...cookieArgs(), '--no-warnings'];
     if (client) args.push('--extractor-args', `youtube:player_client=${client}`);
     args.push(`https://www.youtube.com/watch?v=${id}`);
-    const out = await runYt(args);
+    // 默认 tv / 显式 tv 失败时换 web_embedded 重试；其他显式 client 失败不自动切换
+    const out = (!client || client === 'tv')
+      ? await runYtWithFallback(args,
+          ['-g', '-f', format, ...cookieArgs(), '--no-warnings',
+            '--extractor-args', 'youtube:player_client=web_embedded',
+            `https://www.youtube.com/watch?v=${id}`])
+      : await runYt(args);
     const url = out.trim().split('\n')[0];
     if (!/^https?:\/\//.test(url)) throw new Error('解析直链失败: ' + out.slice(0, 200));
     urlCache.set(key, url);
