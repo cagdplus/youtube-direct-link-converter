@@ -328,7 +328,8 @@ async function runMp4Task(id) {
   if (v.dash) return runDashTask(id, v, dir); // DASH 分离流：两轨下载 + ffmpeg 合并
   const file = path.join(dir, v.itag + '.mp4');
   try {
-    const url = await deps.getUrl(id, v.itag, 'web_embedded'); // 与 /direct 同一 client
+    const client = deps.hasCookies && deps.hasCookies() ? undefined : 'web_embedded';
+    const url = await deps.getUrl(id, v.itag, client); // 与 /direct 同一 client（有 cookie 走默认 client，无 cookie 走 web_embedded 防 403）
     fs.mkdirSync(dir, { recursive: true });
     const done = existsSize(file);
     v.size = done;
@@ -386,8 +387,8 @@ async function runDashTask(id, v, dir) {
       console.log(new Date().toISOString(), `[cache] ${id} dash 合并缓存已存在 (${v.q}p, ${Math.round((v.size || 0) / 1048576)}MB)`);
       return;
     }
-    let curV = await deps.getUrl(id, v.dash.vItag, 'web_embedded');
-    let curA = await deps.getUrl(id, v.dash.aItag, 'web_embedded');
+    let curV = await deps.getUrl(id, v.dash.vItag);
+    let curA = await deps.getUrl(id, v.dash.aItag);
     fs.mkdirSync(dir, { recursive: true });
     // 并发下载视频轨 + 音频轨（视频轨是瓶颈，音频轨并行不增加总时长；进度以视频轨字节为准）
     const prog = (n) => { v.size = n; v.lastAccess = Date.now(); markDirty(); };

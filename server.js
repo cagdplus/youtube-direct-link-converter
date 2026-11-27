@@ -44,14 +44,14 @@ function runYt(args, timeoutMs = 60000) {
   });
 }
 
-// 默认 tv client 偶发被 YT 限制（"The page needs to be reloaded"）时，
+// 默认 client 偶发被 YT 限制（"The page needs to be reloaded"）或部分格式缺失时，
 // 自动用 web_embedded client 重试一次（防单个视频偶发解析失败）
 async function runYtWithFallback(args, fallbackArgs) {
   try {
     return await runYt(args);
   } catch (err) {
     const msg = String((err && (err.message || '')) + (err && err.stderr ? '\n' + err.stderr : ''));
-    if (fallbackArgs && msg.includes('The page needs to be reloaded')) {
+    if (fallbackArgs && (msg.includes('The page needs to be reloaded') || msg.includes('Requested format is not available'))) {
       return await runYt(fallbackArgs);
     }
     throw err;
@@ -929,7 +929,7 @@ const server = http.createServer(async (req, res) => {
         const localPath = cache.resolveMp4(id, itag);
         if (localPath) return serveLocalFile(req, res, localPath); // 缓存命中：本地直出（Range 支持）
         maybeStartPassiveCache(id); // 后台被动缓存（无 HLS 视频的 mp4 缓存）
-        const url = await getUrl(id, itag, 'web_embedded');
+        const url = await getUrl(id, itag, cookieArgs().length ? undefined : 'web_embedded');
         return proxyBinary(req, res, url);
       } catch (e) {
         if (res.headersSent) { res.destroy(); return; }
@@ -956,7 +956,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-cache.init({ getUrl, fetchText, getInfo });
+cache.init({ getUrl, fetchText, getInfo, hasCookies: () => cookieArgs().length > 0 });
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`ytproxy 已启动: http://127.0.0.1:${PORT}`);

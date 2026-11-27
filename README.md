@@ -206,7 +206,8 @@ YouTube（TV 客户端接口，本地解密 JS 签名）
 
 开发过程中真实踩过的坑，都已修复。如果你要改这个项目，这些值得先看一眼：
 
-- **渐进式 mp4 直链 403**：`yt-dlp -g` 拿到的 itag 18 直链 `n` 签名未解密，直接请求返回 403（HLS 分片不受影响）。解法是加 `--extractor-args "youtube:player_client=web_embedded"`
+- **渐进式 mp4 直链 403 / `web_embedded` SABR 限制**：无 cookie 匿名解析时，`yt-dlp -g` 拿到的 itag 18 直链容易返回 403，需要走 `web_embedded`；但 YouTube 对 `web_embedded` 启用 SABR 实验后会丢掉 DASH 分离轨（如 136/140）。因此现改为：DASH 分离流及带 cookie 的直链优先走默认 client（与 `/api/info` 一致），格式缺失或受限时再自动回退 `web_embedded`
+- **YouTube 更新播放器脚本导致解析全挂**：遇到 `Requested format is not available` 且日志里出现 JS challenge 报错（如 `TypeError: ... is not a function`）时，优先升级 `yt-dlp`（如 `pipx upgrade yt-dlp` 或 `yt-dlp -U`）
 - **数据中心 IP 被风控**（*"Sign in to confirm you're not a bot"*）：TV 客户端 + 本地解 JS 签名可绕过，不需要 po_token
 - **HTML 必须显式发 `no-cache`**：只发 `Content-Type` 的响应按 RFC 9111 属于 *heuristically cacheable*，浏览器会自行缓存旧页面。表现是你修好了 bug，用户点旧链接还是看到旧版。先查 `Cache-Control` 和 `cf-cache-status`，`DYNAMIC` 就说明刷 CDN 缓存是白费功夫
 - **`p.finally(...)` 后面必须链 `.catch(() => {})`**：`finally` 返回的新 promise 会继承 rejection，只在原 promise 上 catch 不够——yt-dlp 报错时会 unhandled rejection 直接崩掉整个服务

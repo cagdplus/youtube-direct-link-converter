@@ -207,7 +207,8 @@ YouTube (TV client API, JS signatures decrypted locally)
 
 Real bugs from building this, all fixed. Worth skimming if you plan to modify the code:
 
-- **Progressive mp4 links return 403**: the `n` signature on `yt-dlp -g` output for itag 18 comes back undecrypted (HLS segments are unaffected). Fix: `--extractor-args "youtube:player_client=web_embedded"`
+- **Progressive mp4 403 vs. `web_embedded` SABR limits**: without cookies, `yt-dlp -g` for progressive itag 18 can return 403 unless using `web_embedded`, whereas YouTube's SABR-only experiment on `web_embedded` drops DASH split tracks (e.g. 136/140). DASH caching and cookie-authenticated `/direct` requests now use the default client (matching `/api/info`) and automatically fall back to `web_embedded` when formats are missing or restricted
+- **YouTube player JS updates breaking extraction**: if `/api/info` starts failing with `Requested format is not available` alongside JS challenge errors (e.g. `TypeError: ... is not a function`), upgrade `yt-dlp` first (`pipx upgrade yt-dlp` or `yt-dlp -U`)
 - **Datacenter IPs get bot-checked** (*"Sign in to confirm you're not a bot"*): the TV client plus locally-decrypted JS signatures gets around it, no po_token needed
 - **HTML must send explicit `no-cache`**: a response carrying only `Content-Type` is *heuristically cacheable* under RFC 9111, so browsers cache stale pages on their own. Symptom: you ship a fix, users on old links still see the old build. Check `Cache-Control` and `cf-cache-status` before purging a CDN — `DYNAMIC` means the edge never cached it and purging is pointless
 - **`p.finally(...)` needs a trailing `.catch(() => {})`**: the promise `finally` returns inherits the rejection, so catching on the original isn't enough. A yt-dlp error became an unhandled rejection that took down the whole service
